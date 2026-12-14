@@ -3,6 +3,7 @@ import type { AppState } from "@/lib/store";
 import { useStore } from "@/lib/store";
 import { mergeDevisLists } from "@/lib/supabase";
 import { MOCK_DEVIS } from "@/lib/data/mock-events";
+import { ensureSeedDevis } from "@/lib/data/seed-devis";
 
 export interface CloudSyncResult {
   configured: boolean;
@@ -61,15 +62,11 @@ export async function runFullCloudSync(): Promise<CloudSyncResult> {
   }
 
   const cloud = apiLoad.devis;
-  const merged = mergeDevisLists(local, cloud);
+  const merged = ensureSeedDevis(mergeDevisLists(local, cloud));
   applyMergedDevis(merged);
 
   let saveError: string | null = null;
-  const idsChanged =
-    JSON.stringify(merged.map((d) => d.id).sort()) !==
-    JSON.stringify(cloud.map((d) => d.id).sort());
-
-  if (merged.length > cloud.length || idsChanged) {
+  if (!apiLoad.error) {
     const apiSave = await pushDevisViaApi(merged);
     if (!apiSave.ok) saveError = apiSave.error;
   }

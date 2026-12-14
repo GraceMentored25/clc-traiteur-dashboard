@@ -56,6 +56,8 @@ export const EVENT_TYPES: EventType[] = [
     label: "Réception privée",
     subMoments: [
       { id: "apero",        label: "Apéritif" },
+      { id: "buffet",       label: "Buffet" },
+      { id: "boisson",      label: "Boisson" },
       { id: "diner",        label: "Dîner" },
       { id: "dessert",      label: "Dessert" },
       { id: "after",        label: "After" },

@@ -9,6 +9,38 @@ import { CartItem, Devis, Dish, EntreeCapital, Ingredient, Materiel, DemandeCour
 import { EVENT_TYPES } from "@/lib/data/event-types";
 import { MOCK_DEVIS } from "@/lib/data/mock-events";
 import { DEFAULT_INGREDIENTS, DEFAULT_MATERIEL } from "@/lib/data/stocks";
+import { DISHES } from "@/lib/data/dishes";
+import { recapPriceFor } from "@/lib/data/recap-prices";
+import { ensureSeedDevis } from "@/lib/data/seed-devis";
+
+function applyRecapCatalogPrices(state: Partial<AppState>) {
+  const customPrices: Record<number, number> = { ...(state.customPrices ?? {}) };
+  for (const dish of DISHES) {
+    const price = recapPriceFor(dish.name);
+    if (price != null) customPrices[dish.id] = price;
+  }
+  const customDishes = (state.customDishes ?? []).map((d) => {
+    const price = recapPriceFor(d.name);
+    if (price == null) return d;
+    customPrices[d.id] = price;
+    return { ...d, price };
+  });
+  return { customPrices, customDishes };
+}
+
+function nextDevisId(list: Devis[]): string {
+  const year = new Date().getFullYear();
+  const maxNum = list.reduce((max, d) => {
+    const clc = d.id.match(/^CLC-(\d{4})-(\d+)$/);
+    if (clc && Number(clc[1]) === year) return Math.max(max, parseInt(clc[2], 10));
+    return max;
+  }, 0);
+  return `CLC-${year}-${String(maxNum + 1).padStart(3, "0")}`;
+}
+
+function pushCloud() {
+  void import("@/lib/supabase").then(({ syncStoreNow }) => syncStoreNow());
+}
 
 // Personnel par défaut (associés + commis) — ids stables
 const DEFAULT_PERSONNEL: Personnel[] = [
@@ -480,24 +512,20 @@ export const useStore = create<AppState>()(
       },
       cartTotal: () => get().cart.reduce((sum, c) => sum + c.dish.price * c.quantity, 0),
 
-      devisListPro: [],
+      devisListPro: ensureSeedDevis([]),
       devisListLab: MOCK_DEVIS,
-      devisList: [],
+      devisList: ensureSeedDevis([]),
       addDevis: (devisData) => {
         const mode = get().appMode;
         const list = mode === "pro" ? get().devisListPro : get().devisListLab;
-        const maxNum = list.reduce((max, d) => {
-          const m = d.id.match(/^DV-(\d+)$/);
-          return m ? Math.max(max, parseInt(m[1], 10)) : max;
-        }, 0);
-        const id = `DV-${String(maxNum + 1).padStart(3, "0")}`;
+        const id = nextDevisId(list);
         const newDevis: Devis = { ...devisData, id, createdAt: new Date().toISOString() };
         logAudit("DEVIS_CREATED", { id: newDevis.id, client: newDevis.clientName, total: newDevis.totalTTC });
         set((s) => ({
           devisList: [newDevis, ...s.devisList],
           ...(mode === "pro" ? { devisListPro: [newDevis, ...s.devisListPro] } : { devisListLab: [newDevis, ...s.devisListLab] }),
         }));
-        void import("@/lib/supabase").then(({ syncStoreNow }) => syncStoreNow());
+        pushCloud();
       },
       updateDevisStatus: (id, status) => {
         logAudit("DEVIS_STATUS_CHANGED", { id, status });
@@ -508,6 +536,7 @@ export const useStore = create<AppState>()(
             ? { devisListPro: s.devisListPro.map((d) => d.id === id ? { ...d, status } : d) }
             : { devisListLab: s.devisListLab.map((d) => d.id === id ? { ...d, status } : d) }),
         }));
+        pushCloud();
       },
       updateDevis: (id, updates) => {
         const mode = get().appMode;
@@ -517,6 +546,7 @@ export const useStore = create<AppState>()(
             ? { devisListPro: s.devisListPro.map((d) => d.id === id ? { ...d, ...updates } : d) }
             : { devisListLab: s.devisListLab.map((d) => d.id === id ? { ...d, ...updates } : d) }),
         }));
+        pushCloud();
       },
       deleteDevis: (id) => {
         logAudit("DEVIS_DELETED", { id });
@@ -530,12 +560,12 @@ export const useStore = create<AppState>()(
           demandesCourses: s.demandesCourses.filter((d) => d.devisId !== id),
           demandesLogistique: s.demandesLogistique.filter((d) => d.devisId !== id),
         }));
-        void import("@/lib/supabase").then(({ syncStoreNow }) => syncStoreNow());
+        pushCloud();
       },
     }),
     {
       name: "clc-traiteur-storage",
-      version: 9,
+      version: 10,
       // Chiffrement AES-GCM des données sensibles en localStorage (CWE-311/312)
       storage: createJSONStorage(() => ({
         getItem: async (key: string) => {
@@ -586,6 +616,17 @@ export const useStore = create<AppState>()(
         if (version < 9) {
           return { ...state, personnel: state.personnel ?? DEFAULT_PERSONNEL, salaires: state.salaires ?? [] };
         }
+        if (version < 10) {
+          const priced = applyRecapCatalogPrices(state);
+          const proList = ensureSeedDevis(state.devisListPro ?? []);
+          const mode = state.appMode ?? "pro";
+          return {
+            ...state,
+            ...priced,
+            devisListPro: proList,
+            devisList: mode === "pro" ? proList : (state.devisList ?? []),
+          };
+        }
         return state as AppState;
       },
       partialize: (state) => ({
@@ -619,11 +660,15 @@ export const useStore = create<AppState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return;
+        const priced = applyRecapCatalogPrices(state);
+        state.customPrices = priced.customPrices;
+        state.customDishes = priced.customDishes;
+        state.devisListPro = ensureSeedDevis(state.devisListPro ?? []);
         state.devisListLab = MOCK_DEVIS;
         if (state.appMode === "lab") {
           state.devisList = MOCK_DEVIS;
         } else {
-          state.devisList = state.devisListPro ?? [];
+          state.devisList = state.devisListPro;
         }
       },
     }
